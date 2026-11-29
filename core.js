@@ -1,7 +1,7 @@
 /** Pure cooldown and per-turn green-cap rules. A round is opened by an anchor message (normally a user message). */
 export const ID = 'worldbook_switch_manager';
-export const VERSION = '1.3.2';
-export const DEFAULTS = Object.freeze({ enabled: true, automatic: true, delay: 0, cooldown: 1, includeConstant: false, aiTurns: false, capEnabled: false, capLimit: 5, selection: {} });
+export const VERSION = '1.3.3';
+export const DEFAULTS = Object.freeze({ enabled: true, automatic: true, delay: 0, cooldown: 1, includeConstant: false, aiTurns: false, capEnabled: false, capLimit: 5, capAiMinHits: 1, selection: {} });
 export const entryKey = (world, uid) => JSON.stringify([String(world), String(uid)]);
 export const parseKey = key => { try { const [world, uid] = JSON.parse(key); return { world, uid }; } catch { return null; } };
 export const integer = (value, min = 0) => Math.max(min, Math.min(100000, Math.trunc(Number(value) || min)));
@@ -31,6 +31,7 @@ export function settingsWithDefaults(value = {}) {
         aiTurns: Boolean(value.aiTurns ?? DEFAULTS.aiTurns),
         capEnabled: Boolean(value.capEnabled ?? DEFAULTS.capEnabled),
         capLimit: integer(value.capLimit ?? DEFAULTS.capLimit, 1),
+        capAiMinHits: integer(value.capAiMinHits ?? DEFAULTS.capAiMinHits, 1),
         delay: integer(value.delay), cooldown: integer(value.cooldown ?? 1, 1),
         selection: normalizeSelection(value.selection),
     };
@@ -104,34 +105,70 @@ export function freeze(state, keys, rounds, start = state.clock + 1) {
 export function unfreeze(state, keys) {
     for (const key of keys) delete state.manual[key];
 }
-function matchKeyInText(text, rawKey, { caseSensitive = false, matchWholeWords = false } = {}) {
-    if (typeof text !== 'string' || !text || typeof rawKey !== 'string' || !rawKey.trim()) return -1;
+function collectKeyIntervals(msgCache, rawKey, { caseSensitive = false, matchWholeWords = false } = {}, out = null) {
+    const text = msgCache?.raw;
+    if (typeof text !== 'string' || !text || typeof rawKey !== 'string' || !rawKey.trim()) return out;
     const rxMatch = rawKey.match(/^\/(.+)\/([gimsuy]*)$/);
     if (rxMatch) {
         try {
-            const flags = rxMatch[2];
-            const m = new RegExp(rxMatch[1], flags).exec(text);
-            return m ? m.index : -1;
+            const flags = rxMatch[2].includes('g') ? rxMatch[2] : `${rxMatch[2]}g`;
+            const rx = new RegExp(rxMatch[1], flags);
+            let m;
+            while ((m = rx.exec(text)) !== null) {
+                if (m[0].length === 0) {
+                    if (rx.lastIndex === m.index) rx.lastIndex++;
+                    continue;
+                }
+                (out ??= []).push([m.index, m.index + m[0].length]);
+            }
         } catch {
-            return -1;
+            return out;
         }
+        return out;
     }
     if (matchWholeWords && rawKey.trim().split(/\s+/).length === 1) {
         const escaped = rawKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const m = new RegExp(`(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])`, caseSensitive ? '' : 'i').exec(text);
-        return m ? m.index : -1;
+        const rx = new RegExp(`(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])`, caseSensitive ? 'g' : 'gi');
+        let m;
+        while ((m = rx.exec(text)) !== null) {
+            if (m[0].length === 0) {
+                if (rx.lastIndex === m.index) rx.lastIndex++;
+                continue;
+            }
+            (out ??= []).push([m.index, m.index + m[0].length]);
+        }
+        return out;
     }
-    const hay = caseSensitive ? text : text.toLocaleLowerCase();
+    const hay = caseSensitive ? text : (msgCache.lower ??= text.toLocaleLowerCase());
     const needle = caseSensitive ? rawKey : rawKey.toLocaleLowerCase();
-    return hay.indexOf(needle);
-}
-function firstKeyMatch(text, keys, opts) {
-    let best = -1;
-    for (const k of keys) {
-        const idx = matchKeyInText(text, k, opts);
-        if (idx >= 0 && (best < 0 || idx < best)) best = idx;
+    if (!needle) return out;
+    let from = 0;
+    while (from <= hay.length - needle.length) {
+        const idx = hay.indexOf(needle, from);
+        if (idx < 0) break;
+        (out ??= []).push([idx, idx + needle.length]);
+        from = idx + needle.length;
     }
-    return best;
+    return out;
+}
+/** Count non-overlapping keyword hits in a message so overlapping aliases count once. */
+function scanKeyMatches(msgCache, keys, opts) {
+    let intervals = null;
+    for (const k of keys) intervals = collectKeyIntervals(msgCache, k, opts, intervals);
+    if (!intervals) return { count: 0, firstPos: -1 };
+    if (intervals.length === 1) return { count: 1, firstPos: intervals[0][0] };
+    intervals.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+    let count = 1, curEnd = intervals[0][1];
+    for (let i = 1; i < intervals.length; i++) {
+        const [start, end] = intervals[i];
+        if (start < curEnd) {
+            if (end > curEnd) curEnd = end;
+        } else {
+            count++;
+            curEnd = end;
+        }
+    }
+    return { count, firstPos: intervals[0][0] };
 }
 /** Rank only native-accepted candidates. Mentions are a priority hint, never activation eligibility.
  * No macros are executed, no secondary/probability/group/budget rules are reimplemented.
@@ -140,6 +177,7 @@ function firstKeyMatch(text, keys, opts) {
 export function selectGreenCapVictims(entries, chat, settings, defaults = {}, used = new Set()) {
     if (!settings.enabled || !settings.capEnabled || !Array.isArray(entries)) return [];
     const limit = integer(settings.capLimit ?? 5, 1);
+    const aiMinHits = integer(settings.capAiMinHits ?? 1, 1);
     const candidates = new Map();
     let maxDepth = 0;
     for (const e of entries) {
@@ -152,31 +190,62 @@ export function selectGreenCapVictims(entries, chat, settings, defaults = {}, us
         maxDepth = Math.max(maxDepth, depth);
         candidates.set(key, { key, copies: [e], entry: e, depth, seq: candidates.size });
     }
-    // One bounded array, no per-depth arrays or joined text cache (A05).
+    // One bounded array with lazy lowercasing, no per-depth arrays or joined text cache (A05).
     const messages = [];
     for (let i = (chat?.length ?? 0) - 1; i >= 0 && messages.length < maxDepth; i--) {
-        if (chat[i] && !chat[i].is_system) messages.push(chat[i]);
+        if (chat[i] && !chat[i].is_system) messages.push({ raw: chat[i].mes ?? '', lower: null, isUser: Boolean(chat[i].is_user) });
     }
-    const lastUser = messages.findIndex(m => m.is_user);
-    const ranked = [...candidates.values()].map(c => {
-        let hit = { tier: 3, age: Infinity, pos: Infinity };
+    const lastUser = messages.findIndex(m => m.isUser);
+    const blocked = [];
+    const eligible = [];
+    for (const c of candidates.values()) {
+        let userHits = 0, aiHits = 0, latestUserHits = 0;
+        let latestUserPos = Infinity, bestAge = Infinity, bestPos = Infinity;
         const keys = Array.isArray(c.entry.key) ? c.entry.key : [];
-        for (let j = 0; j < Math.min(c.depth, messages.length); j++) {
+        const opts = {
+            caseSensitive: c.entry.caseSensitive ?? defaults.caseSensitive ?? false,
+            matchWholeWords: c.entry.matchWholeWords ?? defaults.matchWholeWords ?? false,
+        };
+        const depthLimit = Math.min(c.depth, messages.length);
+        for (let j = 0; j < depthLimit; j++) {
             const m = messages[j];
-            const pos = firstKeyMatch(m.mes ?? '', keys, {
-                caseSensitive: c.entry.caseSensitive ?? defaults.caseSensitive ?? false,
-                matchWholeWords: c.entry.matchWholeWords ?? defaults.matchWholeWords ?? false,
-            });
-            if (pos < 0) continue;
-            const tier = m.is_user ? (j === lastUser ? 0 : 1) : 2;
-            if (tier < hit.tier || (tier === hit.tier && j < hit.age)) hit = { tier, age: j, pos };
+            const { count, firstPos } = scanKeyMatches(m, keys, opts);
+            if (!count) continue;
+            if (m.isUser) {
+                userHits += count;
+                if (j === lastUser) {
+                    latestUserHits += count;
+                    latestUserPos = firstPos;
+                }
+            } else {
+                aiHits += count;
+            }
+            if (j < bestAge) {
+                bestAge = j;
+                bestPos = firstPos;
+            }
         }
-        return { ...c, ...hit };
-    }).sort((a,b) => a.tier-b.tier || a.age-b.age || a.pos-b.pos || a.seq-b.seq);
+        const totalHits = userHits + aiHits;
+        const tier = latestUserHits > 0 ? 0 : totalHits > 0 ? 1 : 2;
+        const record = { ...c, userHits, aiHits, latestUserHits, totalHits, latestUserPos, bestAge, bestPos, tier };
+        const isAiBlocked = aiMinHits > 1 && !used.has(c.key) && userHits === 0 && aiHits > 0 && aiHits < aiMinHits;
+        if (isAiBlocked) blocked.push(record);
+        else eligible.push(record);
+    }
+    const ranked = eligible.sort((a, b) => {
+        if (a.tier !== b.tier) return a.tier - b.tier;
+        if (a.tier === 0) {
+            return b.latestUserHits - a.latestUserHits || b.totalHits - a.totalHits || a.latestUserPos - b.latestUserPos || a.seq - b.seq;
+        }
+        if (a.tier === 1) {
+            return b.totalHits - a.totalHits || (b.userHits > 0 ? 1 : 0) - (a.userHits > 0 ? 1 : 0) || a.bestAge - b.bestAge || a.bestPos - b.bestPos || a.seq - b.seq;
+        }
+        return a.seq - b.seq;
+    });
     const keep = new Set(ranked.filter(c => used.has(c.key)).slice(0, limit).map(c => c.key));
     let remaining = Math.max(0, limit - used.size);
     for (const c of ranked) if (!used.has(c.key) && remaining > 0) { keep.add(c.key); remaining--; }
-    return ranked.filter(c => !keep.has(c.key)).flatMap(c => c.copies);
+    return [...blocked, ...ranked.filter(c => !keep.has(c.key))].flatMap(c => c.copies);
 }
 export function promptText(value) {
     if (typeof value === 'string') return value;

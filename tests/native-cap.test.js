@@ -52,3 +52,13 @@ test('continue with full quota and active constant entry preserves lastCapSkippe
     assert.deepEqual(ids(r),[99]);
     assert.equal(s.manager.lastCapSkipped,2);
 });
+
+test('AI mention threshold filters 1-hit AI entries even under cap while keeping >=2-hit AI and user mentions', async()=>{
+    const s=make({capEnabled:true,capLimit:5,capAiMinHits:2,automatic:false});
+    await s.user('开场');
+    await s.generate('normal',{text:'alpha 路过一次。beta 出场，beta 说话。',scanText:''});
+    const r=await s.generate('normal',{send:'gamma',scanText:'alpha beta gamma',nativeEligible:entries()});
+    assert.deepEqual(ids(r),[2,3]);
+    assert.equal(s.manager.lastCapSkipped,1);
+    assert.deepEqual(cap(s),[['book','2'],['book','3']]);
+});

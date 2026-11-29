@@ -102,17 +102,20 @@ test('settingsWithDefaults migrates protectConstant to single includeConstant an
     assert.equal(def.includeConstant, false);
     assert.equal(def.capEnabled, false);
     assert.equal(def.capLimit, 5);
+    assert.equal(def.capAiMinHits, 1);
     assert.equal('protectConstant' in def, false);
 
-    const oldProtected = settingsWithDefaults({ protectConstant: true, capEnabled: 1, capLimit: 0 });
+    const oldProtected = settingsWithDefaults({ protectConstant: true, capEnabled: 1, capLimit: 0, capAiMinHits: 0 });
     assert.equal(oldProtected.includeConstant, false);
     assert.equal(oldProtected.capEnabled, true);
     assert.equal(oldProtected.capLimit, 1);
+    assert.equal(oldProtected.capAiMinHits, 1);
     assert.equal('protectConstant' in oldProtected, false);
 
-    const oldUnprotected = settingsWithDefaults({ protectConstant: false, capLimit: 12.9 });
+    const oldUnprotected = settingsWithDefaults({ protectConstant: false, capLimit: 12.9, capAiMinHits: 3.8 });
     assert.equal(oldUnprotected.includeConstant, true);
     assert.equal(oldUnprotected.capLimit, 12);
+    assert.equal(oldUnprotected.capAiMinHits, 3);
     assert.equal('protectConstant' in oldUnprotected, false);
 
     const explicitWins = settingsWithDefaults({ protectConstant: true, includeConstant: true, storageNoticeSeen: true });
@@ -138,4 +141,75 @@ test('native accepted green cap: mention priorities, fallback eligibility, dedup
     assert.deepEqual(selectGreenCapVictims(es,chat,off),[]);
     const scoped=settingsWithDefaults({capEnabled:true,capLimit:1,selection:{b:['1','3']}});
     assert.deepEqual(selectGreenCapVictims(es,chat,scoped).map(e=>e.uid),[1]);
+});
+
+test('green cap ranks by total mention frequency, merges overlapping aliases, and keeps latest user on top', () => {
+    const cfg = settingsWithDefaults({ capEnabled: true, capLimit: 1 });
+    const aiChat = [
+        { is_user: false, mes: '路人乙刚路过门口。随后主角甲说话，主角甲点头，主角甲拔剑，主角甲转身，主角甲笑了。' },
+    ];
+    const es = [
+        { world: 'b', uid: 1, key: ['主角甲'] },
+        { world: 'b', uid: 2, key: ['路人乙'] },
+    ];
+    // 主角甲 appears later than 路人乙, but 5 hits > 1 hit -> keep uid 1, drop uid 2.
+    assert.deepEqual(selectGreenCapVictims(es, aiChat, cfg, { scanDepth: 4 }).map(e => e.uid), [2]);
+
+    // Overlapping aliases ('琪亚娜' + '琪亚娜·卡斯兰娜') at one spot must count as 1, not 2.
+    const aliasChat = [{ is_user: false, mes: '琪亚娜·卡斯兰娜出现了。布洛妮娅回应，布洛妮娅笑了。' }];
+    const aliasEntries = [
+        { world: 'b', uid: 1, key: ['琪亚娜', '琪亚娜·卡斯兰娜'] },
+        { world: 'b', uid: 2, key: ['布洛妮娅'] },
+    ];
+    assert.deepEqual(selectGreenCapVictims(aliasEntries, aliasChat, cfg, { scanDepth: 4 }).map(e => e.uid), [1]);
+
+    // Latest user message beats high-frequency AI mention; high-frequency AI beats 1-hit older user.
+    const mixedChat = [
+        { is_user: true, mes: 'oldUser' },
+        { is_user: false, mes: 'aiHero aiHero aiHero aiHero' },
+        { is_user: true, mes: 'latestUser' },
+    ];
+    const mixedEntries = [
+        { world: 'b', uid: 1, key: ['oldUser'] },
+        { world: 'b', uid: 2, key: ['aiHero'] },
+        { world: 'b', uid: 3, key: ['latestUser'] },
+    ];
+    assert.deepEqual(selectGreenCapVictims(mixedEntries, mixedChat, settingsWithDefaults({ capEnabled: true, capLimit: 2 }), { scanDepth: 5 }).map(e => e.uid), [1]);
+    assert.deepEqual(selectGreenCapVictims(mixedEntries, mixedChat, cfg, { scanDepth: 5 }).map(e => e.uid), [2, 1]);
+});
+
+test('green cap regex counting supports lookbehind and resists zero-length regex loops', () => {
+    const cfg = settingsWithDefaults({ capEnabled: true, capLimit: 1, capAiMinHits: 2 });
+    const chat = [{ is_user: false, mes: '德丽莎看着文件，德丽莎笑了一声；丽莎在图书馆喝茶。' }];
+    const es = [
+        { world: 'b', uid: 1, key: ['/(?<!德)丽莎/'] }, // hits only '丽莎' (1 time < 2 -> blocked)
+        { world: 'b', uid: 2, key: ['德丽莎'] },         // hits '德丽莎' (2 times >= 2 -> kept)
+        { world: 'b', uid: 3, key: ['/(?=茶)/'] },       // zero-length lookahead -> must not loop infinitely
+    ];
+    assert.deepEqual(selectGreenCapVictims(es, chat, cfg, { scanDepth: 4 }).map(e => e.uid), [1, 3]);
+});
+
+test('AI mention threshold filters low-frequency AI-only entries while exempting user mentions, used quota, and non-chat native candidates', () => {
+    const cfg = settingsWithDefaults({ capEnabled: true, capLimit: 2, capAiMinHits: 2 });
+    const chat = [
+        { is_user: true, mes: 'olderUserMention' },
+        { is_user: false, mes: 'passerbyAI activeAI activeAI' },
+        { is_user: true, mes: 'latestUserMention' },
+    ];
+    const es = [
+        { world: 'b', uid: 1, key: ['passerbyAI'] },         // 1 AI hit -> blocked, must NOT steal a cap slot
+        { world: 'b', uid: 2, key: ['activeAI'] },           // 2 AI hits -> eligible
+        { world: 'b', uid: 3, key: ['olderUserMention'] },   // 1 older user hit -> exempt from AI threshold
+        { world: 'b', uid: 4, key: ['latestUserMention'] },  // 1 latest user hit -> exempt & top tier
+        { world: 'b', uid: 5, key: ['nonChatMacro'] },       // 0 chat hits (e.g. description/macro) -> exempt from AI threshold, tier 2
+    ];
+    // Blocked: uid 1 (AI 1 hit). Kept (limit 2): uid 4 (latest user), uid 2 (2 hits > 1 older user). Remaining eligible victims: uid 3, uid 5.
+    assert.deepEqual(selectGreenCapVictims(es, chat, cfg, { scanDepth: 5 }).map(e => e.uid), [1, 3, 5]);
+
+    // Under high cap (limit 5), uid 1 is still blocked by AI threshold while uid 2/3/4/5 all pass.
+    const highCap = settingsWithDefaults({ capEnabled: true, capLimit: 5, capAiMinHits: 2 });
+    assert.deepEqual(selectGreenCapVictims(es, chat, highCap, { scanDepth: 5 }).map(e => e.uid), [1]);
+
+    // Same-round `used` reservation is never revoked by AI threshold.
+    assert.deepEqual(selectGreenCapVictims(es, chat, highCap, { scanDepth: 5 }, new Set([entryKey('b', 1)])).map(e => e.uid), []);
 });

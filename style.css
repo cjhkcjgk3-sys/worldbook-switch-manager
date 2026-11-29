@@ -124,7 +124,8 @@
 }
 .wsm-toggles { display: flex; flex-wrap: wrap; gap: .15rem 1rem; }
 .wsm-rules { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; }
-.wsm-cap { display: grid; grid-template-columns: minmax(0, 1fr) minmax(8rem, 10.5rem); gap: .4rem .75rem; align-items: end; }
+.wsm-cap { display: flex; flex-direction: column; gap: .4rem; }
+.wsm-cap-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; }
 .wsm-cap[data-active="false"] .wsm-number { opacity: .82; }
 .wsm-cap[data-active="true"] .wsm-number .text_pole { border-color: var(--SmartThemeQuoteColor, #96b5b1); }
 
@@ -239,7 +240,6 @@
 
 @media (max-width: 480px) {
     .popup.wsm-dialog { padding: 4px 8px; }
-    .wsm-cap { grid-template-columns: minmax(0, 1fr); }
     .wsm-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .wsm .menu_button { font-size: .92em; padding-inline: .35rem; }
 }

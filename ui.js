@@ -292,10 +292,14 @@ export function mountUI(manager, target, { open = false, inPopup = false } = {})
     const rules = el('div', undefined, 'wsm-rules');
     rules.append(delay.wrap, cooldown.wrap);
 
-    const capEnabled = checkbox('启用单回合绿灯触发上限（用户提及优先）', manager.settings.capEnabled, capEnabled => manager.updateSettings({ capEnabled }));
+    const capEnabled = checkbox('启用单回合绿灯触发上限（用户优先·频次排序）', manager.settings.capEnabled, capEnabled => manager.updateSettings({ capEnabled }));
     const capLimit = numberField('单回合绿灯上限（条）', 1, manager.settings.capLimit, capLimit => manager.updateSettings({ capLimit }));
+    const capAiMinHits = numberField('AI 提及门槛（次，1=不限）', 1, manager.settings.capAiMinHits, capAiMinHits => manager.updateSettings({ capAiMinHits }));
+    capAiMinHits.wrap.title = '仅在 AI 正文里提及且未达到该次数的绿灯条目会被拦截；用户消息提及的不受此限制，1 表示不限制。';
+    const capFields = el('div', undefined, 'wsm-cap-fields');
+    capFields.append(capLimit.wrap, capAiMinHits.wrap);
     const capRow = el('div', undefined, 'wsm-cap');
-    capRow.append(capEnabled.wrap, capLimit.wrap);
+    capRow.append(capEnabled.wrap, capFields);
     coreCard.append(mainToggles, rules, capRow);
 
     let mode = 'scope';
@@ -521,6 +525,7 @@ export function mountUI(manager, target, { open = false, inPopup = false } = {})
         capEnabled.input.checked = manager.settings.capEnabled;
         capRow.dataset.active = String(Boolean(manager.settings.capEnabled));
         if (document.activeElement !== capLimit.input) capLimit.input.value = manager.settings.capLimit;
+        if (document.activeElement !== capAiMinHits.input) capAiMinHits.input.value = manager.settings.capAiMinHits;
         if (document.activeElement !== delay.input) delay.input.value = manager.settings.delay;
         if (document.activeElement !== cooldown.input) cooldown.input.value = manager.settings.cooldown;
 
@@ -535,7 +540,8 @@ export function mountUI(manager, target, { open = false, inPopup = false } = {})
             pill(`下一回合：第 ${manager.view.round} 回合`, 'neutral'),
         ];
         if (manager.settings.capEnabled) {
-            pills.push(pill(`绿灯上限 ${manager.settings.capLimit} 条${manager.lastCapSkipped > 0 ? `（上次跳过 ${manager.lastCapSkipped} 条）` : ''}`, 'accent'));
+            const minNote = manager.settings.capAiMinHits > 1 ? ` · AI≥${manager.settings.capAiMinHits}次` : '';
+            pills.push(pill(`绿灯上限 ${manager.settings.capLimit} 条${minNote}${manager.lastCapSkipped > 0 ? `（上次跳过 ${manager.lastCapSkipped} 条）` : ''}`, 'accent'));
         }
         if (manager.view.draft) pills.push(pill('有待生效的手动冻结', 'manual'));
         summary.replaceChildren(...pills);

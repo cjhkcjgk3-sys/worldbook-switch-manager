@@ -70,12 +70,13 @@ try {
         const titleEl = dlg.locator('.wsm-title');
         const delayInput = page.getByRole('spinbutton', { name: '延迟回合', exact: true });
         const cooldownInput = page.getByRole('spinbutton', { name: '冷却回合', exact: true });
+        const aiMinInput = page.getByRole('spinbutton', { name: 'AI 提及门槛（次，1=不限）', exact: true });
 
         assert.equal(await titleEl.innerText(), '世界书自动开关管理器');
-        assert.match(await dlg.locator('.wsm-version').innerText(), /版本 1\.3\.2 · 酒馆 1\.19\.0/);
+        assert.match(await dlg.locator('.wsm-version').innerText(), /版本 1\.3\.3 · 酒馆 1\.19\.0/);
         assert.equal(await dlg.locator('.wsm-more').evaluate(el => el.open), false);
 
-        const [dlgBox, closeBox, handleBox, titleBox, delayBox, cooldownBox, capVisible] = await Promise.all([
+        const [dlgBox, closeBox, handleBox, titleBox, delayBox, cooldownBox, capVisible, capLimitBox, aiMinBox] = await Promise.all([
             dlg.boundingBox(),
             closeBtn.boundingBox(),
             handle.boundingBox(),
@@ -83,12 +84,15 @@ try {
             delayInput.boundingBox(),
             cooldownInput.boundingBox(),
             page.getByRole('spinbutton', { name: '单回合绿灯上限（条）', exact: true }).isVisible(),
+            page.getByRole('spinbutton', { name: '单回合绿灯上限（条）', exact: true }).boundingBox(),
+            aiMinInput.boundingBox(),
         ]);
         assert.ok(inViewport(dlgBox, viewport.width, viewport.height), `Dialog outside viewport at ${viewport.width}x${viewport.height}`);
         assert.ok(inViewport(closeBox, viewport.width, viewport.height), `Close button outside viewport at ${viewport.width}x${viewport.height}`);
         assert.ok(inViewport(handleBox, viewport.width, viewport.height), `Resize handle outside viewport at ${viewport.width}x${viewport.height}`);
         assert.ok(inViewport(titleBox, viewport.width, viewport.height), `Title outside viewport at ${viewport.width}x${viewport.height}`);
         assert.ok(Math.abs(delayBox.y - cooldownBox.y) < 4, 'Delay and cooldown inputs should align side-by-side');
+        assert.ok(Math.abs(capLimitBox.y - aiMinBox.y) < 4, 'Green cap limit and AI mention threshold inputs should align side-by-side');
         assert.equal(overlaps(closeBox, handleBox), false, 'Close button and resize handle must not overlap');
         assert.equal(capVisible, true);
 
@@ -177,15 +181,22 @@ try {
             assert.equal(await page.evaluate(() => window.harness.getPopupSize()), null, 'Touch double-tap should reset popup size');
         }
 
-        const capToggle = page.getByRole('checkbox', { name: '启用单回合绿灯触发上限（用户提及优先）', exact: true });
+        const capToggle = page.getByRole('checkbox', { name: '启用单回合绿灯触发上限（用户优先·频次排序）', exact: true });
         await capToggle.check();
         assert.match(await dlg.locator('.wsm-scope').innerText(), /绿灯上限 3 条/);
+        await aiMinInput.fill('2');
+        await aiMinInput.blur();
+        assert.equal(await page.evaluate(() => window.harness.manager.settings.capAiMinHits), 2);
+        assert.match(await dlg.locator('.wsm-scope').innerText(), /绿灯上限 3 条 · AI≥2次/);
+        await aiMinInput.fill('1');
+        await aiMinInput.blur();
         assert.equal(await dlg.locator('.wsm-notice[role="status"]').isVisible(), false);
         await capToggle.uncheck();
         await capInput.fill('5');
         await capInput.blur();
         assert.equal(await page.evaluate(() => window.harness.manager.settings.capEnabled), false);
         assert.equal(await page.evaluate(() => window.harness.manager.settings.capLimit), 5);
+        assert.equal(await page.evaluate(() => window.harness.manager.settings.capAiMinHits), 1);
 
         // Low-frequency collapsible section checks.
         await dlg.locator('.wsm-more > summary').click();
@@ -262,7 +273,7 @@ try {
             result: 'PASS',
             checks: [
                 'magic wand menu item: Enter/Space/click opens popup,关闭 returns instance, destroy removes item',
-                'zero-scroll initial visibility of title, version 1.3.2, side-by-side delay/cooldown, close button, and bottom-right resize handle without overlap',
+                'zero-scroll initial visibility of title, version 1.3.3, side-by-side delay/cooldown and cap fields, close button, and bottom-right resize handle without overlap',
                 'single corner drag resize shrink/remember/enlarge-clamp/double-click reset',
                 'first-click book expand directly from focused number input (no swallowed click)',
                 'single-line toolbar buttons & segmented tabs & quick filters & semantic badges',
@@ -282,7 +293,7 @@ try {
         await page.waitForFunction(() => window.harness?.manager.bookNames.length === 2);
         await page.locator('.wsm > details > summary').click();
         assert.equal(await page.locator('.wsm > details > summary').innerText(), '世界书自动开关管理器');
-        assert.match(await page.locator('.wsm-version').innerText(), /版本 1\.3\.2/);
+        assert.match(await page.locator('.wsm-version').innerText(), /版本 1\.3\.3/);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
         assert.deepEqual(errors, []);
         results.push({ viewport: { width: 390, height: 844 }, mode: 'inline-fallback', result: 'PASS', checks: ['fallback details drawer opens cleanly without horizontal overflow or errors'] });
